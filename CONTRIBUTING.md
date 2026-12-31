@@ -51,7 +51,7 @@ If installed, also run:
 
 - `actionlint` on `.github/workflows/ci.yml`
 - `gitleaks dir . --no-banner --redact`
-- `lychee --offline --hidden --exclude-path .agents/teamwork --no-progress './**/*.md'`
+- `lychee --include-fragments --offline --hidden --exclude-path .agents/teamwork --no-progress './**/*.md'`
 
 If you have the Antigravity CLI installed, also run:
 

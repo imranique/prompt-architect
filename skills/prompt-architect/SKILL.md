@@ -126,10 +126,12 @@ Tier 2/3 runs with **non-empty lessons only** (skip Tier 1). Draft 3 PII-free bu
 paths, or Doc URLs):
 
 - **Configured (`$PROMPT_RETRO_REPO` as `owner/repo` + `$AGENT_SKILLS_ISSUES_TOKEN` or `$PROMPT_RETRO_TOKEN`):**
-  Precedence: `$AGENT_SKILLS_ISSUES_TOKEN`, then `$PROMPT_RETRO_TOKEN`. Validate `owner/repo` strictly (reject
-  `..`, `.`, `.git`, trailing `-`, `--`). `POST https://api.github.com/repos/$PROMPT_RETRO_REPO/issues` via Python
-  `urllib` or `curl -sS -o /dev/null -w '%{http_code}' -H @- --data-binary @-` (`json.dumps`/stdin; never `-v`,
-  `set -x`, or argv token), headers `Authorization: Bearer <token>`, `Accept: application/vnd.github+json`,
-  `Content-Type: application/json`, `X-GitHub-Api-Version: 2022-11-28`, JSON `title`/`body`/`labels: ["prompt-retro"]`.
-  Never echo/log token. Require HTTP `201`; fail loudly on `401`/`403` or non-`201` with **no** `gh` fallback.
+  Precedence: `$AGENT_SKILLS_ISSUES_TOKEN`, then `$PROMPT_RETRO_TOKEN` (trimmed). Validate `owner/repo` (`owner`: no
+  leading/trailing `-` or `--`; `repo`: no `.`, `..`, leading `-`, trailing `.`, or `.git`).
+  `POST https://api.github.com/repos/$PROMPT_RETRO_REPO/issues` via Python `urllib` (no-redirect handler, primary) or
+  Bash/Zsh `curl --proto =https -sS -o /dev/null -w '%{http_code}' -H @<(printf ...) --data-binary @-` (builtin
+  `printf` keeps token off argv, `json.dumps` body on stdin; never `-L`, `-v`, `set -x`, or argv token). Headers:
+  `Authorization: Bearer <token>`, `Accept: application/vnd.github+json`, `Content-Type: application/json`,
+  `X-GitHub-Api-Version: 2022-11-28`; JSON `title`/`body`/`labels: ["prompt-retro"]`. Never echo/log token. Require HTTP
+  `201`; fail loudly on `401`/`403` or non-`201` with **no** `gh` fallback.
 - **Unset (default):** Output the 3 clean PII-free retro bullets directly in chat.

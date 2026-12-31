@@ -105,7 +105,10 @@ jobs:
               re.I,
           )
           EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b")
-          GDOC_RE = re.compile(r"/(?:document|spreadsheets|presentation)/(?:u/\d+/)?d/(?:e/)?[A-Za-z0-9_-]{20,}")
+          GDOC_RE = re.compile(
+              r"/(?:document|spreadsheets|presentation)/(?:u/\d+/)?d/(?:e/)?[A-Za-z0-9_-]{20,}",
+              re.I,
+          )
           FILE_URI_RE = re.compile("file:" + "//", re.I)
           # Fixed historical issue range to avoid blocking future public issues/PRs.
           ISSUE_REF_RE = re.compile(r"#(?:1[6-9]|2[01])\b")
@@ -114,8 +117,8 @@ jobs:
               re.MULTILINE,
           )
           MD_LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)\s]+)(?:\s+[^)]*)?\)")
-          HTML_REF_RE = re.compile(r"""(?:src|href)=["']([^"']+)["']""")
-          FENCE_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
+          HTML_REF_RE = re.compile(r"""(?:src|href)=["']([^"']+)["']""", re.I)
+          FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
           INLINE_CODE_RE = re.compile(r"(`+)(?:(?!\1).)*?\1")
           SVG_BAD_HREF_RE = re.compile(r"^(?:https?:|//|file:|data:|javascript:)", re.I)
 
@@ -150,7 +153,7 @@ jobs:
                           continue
                       out.append(INLINE_CODE_RE.sub("", line) if strip_inline else line)
                   elif re.fullmatch(
-                      rf"[ \t]{{0,3}}{re.escape(fence[0])}{{{len(fence)},}}[ \t]*",
+                      rf" {{0,3}}{re.escape(fence[0])}{{{len(fence)},}}[ \t]*",
                       line,
                   ):
                       fence = None
@@ -159,7 +162,11 @@ jobs:
           def _valid_https_url(val):
               if not isinstance(val, str) or not val or any(ch.isspace() for ch in val):
                   return False
-              parts = urlsplit(val)
+              try:
+                  parts = urlsplit(val)
+                  _ = parts.port
+              except ValueError:
+                  return False
               return (
                   parts.scheme == "https"
                   and bool(parts.hostname)
@@ -178,6 +185,23 @@ jobs:
               except ValueError:
                   return None
               return num if math.isfinite(num) and num > 0 else None
+
+          def _parse_svg_rect_dim(val, vb_span):
+              if val is None:
+                  return 0.0
+              s = val.strip()
+              if s.endswith("%"):
+                  pct = float(s[:-1].strip())
+                  if not math.isfinite(pct) or pct < 0:
+                      raise ValueError(f"invalid percentage {val!r}")
+                  return (pct / 100.0) * vb_span
+              num = _parse_svg_dim(s)
+              if num is not None:
+                  return num
+              raw_num = s[:-2].strip() if s.lower().endswith("px") else s
+              if float(raw_num) == 0.0:
+                  return 0.0
+              raise ValueError(f"invalid rect dimension {val!r}")
 
           def _no_dup_pairs(pairs):
               obj = {}
@@ -429,6 +453,10 @@ jobs:
                       tag = elem.tag.split("}", 1)[-1].lower()
                       if tag in ("script", "image", "foreignobject"):
                           err(f"assets/logo.svg must not contain <{tag}>")
+                      if tag == "style":
+                          style_text = re.sub(r"/\*.*?\*/", "", "".join(elem.itertext()), flags=re.S)
+                          if re.search(r"@import\b|url\s*\(", style_text, re.I):
+                              err("assets/logo.svg <style> must not contain @import or url()")
                       for ak, av in elem.attrib.items():
                           an = ak.split("}", 1)[-1].lower()
                           if an.startswith("on"):
@@ -437,13 +465,13 @@ jobs:
                               err(f"assets/logo.svg must not contain disallowed href {av!r}")
                       if tag == "rect" and vb_vals is not None:
                           try:
-                              rw = float(elem.attrib.get("width", "0"))
-                              rh = float(elem.attrib.get("height", "0"))
+                              rw = _parse_svg_rect_dim(elem.attrib.get("width"), vb_vals[2])
+                              rh = _parse_svg_rect_dim(elem.attrib.get("height"), vb_vals[3])
                               fill = elem.attrib.get("fill", "").strip().lower()
                               if rw >= vb_vals[2] and rh >= vb_vals[3] and fill not in ("none", "transparent", ""):
                                   err("assets/logo.svg must not use a full-bleed opaque background rect")
-                          except ValueError:
-                              pass
+                          except ValueError as exc:
+                              err(f"assets/logo.svg invalid rect dimension: {exc}")
 
           # 5. Repo-wide hygiene, privacy guard, YAML sanity & relative links
           tracked_paths = set()
@@ -475,6 +503,9 @@ jobs:
                   scan_paths.add(fp.relative_to(ROOT).as_posix())
 
           for rel in sorted(scan_paths):
+              if rel.startswith(".agents/teamwork/") and rel in tracked_paths:
+                  err(f"{rel}: tracked teamwork metadata is forbidden")
+                  continue
               fp = ROOT / rel
               if fp.is_symlink():
                   err(f"symlink not allowed: {rel}")

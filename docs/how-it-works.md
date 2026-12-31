@@ -309,15 +309,22 @@ To save those bullets as `prompt-retro` issues in your own repository:
      1. `AGENT_SKILLS_ISSUES_TOKEN` *(legacy alias)*
      2. `PROMPT_RETRO_TOKEN`
 
-Validate `PROMPT_RETRO_REPO` with `\Z` (not `$`, so trailing newlines fail) and reject `.`, `..`, `.git`, leading
-or trailing `-`, and consecutive `--` in the owner:
+Validate `PROMPT_RETRO_REPO` with `\Z` (not `$`, so trailing newlines fail). In `owner`, reject leading/trailing `-`
+and consecutive `--`. In `repo`, reject `.`, `..` (including inside a name), leading `-`, trailing `.`, and `.git`.
 
-```python
+Run this standalone snippet to send `POST https://api.github.com/repos/$PROMPT_RETRO_REPO/issues` with zero secrets
+on process argv and no redirect following (so `Authorization` is never forwarded on `3xx`):
+
+```bash
+export PROMPT_RETRO_REPO="your-org/your-notes-repo"
+export PROMPT_RETRO_TOKEN="..."  # set via secret manager; never commit or echo
+python3 - <<'PY'
 import json, os, re, sys, urllib.error, urllib.request
 
 OWNER_REPO_RE = re.compile(
     r"[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}/[A-Za-z0-9._-]{1,100}\Z"
 )
+
 
 def valid_repo(val: str) -> bool:
     if not OWNER_REPO_RE.fullmatch(val):
@@ -330,21 +337,23 @@ def valid_repo(val: str) -> bool:
         or name.endswith(".")
         or name.lower().endswith(".git")
     )
-```
 
-Send `POST https://api.github.com/repos/$PROMPT_RETRO_REPO/issues` with zero secrets on process argv, using Python
-`urllib` and `json.dumps`:
 
-```bash
-export PROMPT_RETRO_REPO="your-org/your-notes-repo"
-export PROMPT_RETRO_TOKEN="..."  # set via secret manager; never commit or echo
-python3 - <<'PY'
-# Reuse valid_repo() above, reading title/body JSON from stdin or variables.
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 repo = os.environ.get("PROMPT_RETRO_REPO", "")
-token = os.environ.get("AGENT_SKILLS_ISSUES_TOKEN") or os.environ.get("PROMPT_RETRO_TOKEN", "")
+token = (
+    os.environ.get("AGENT_SKILLS_ISSUES_TOKEN", "").strip()
+    or os.environ.get("PROMPT_RETRO_TOKEN", "").strip()
+)
 if not valid_repo(repo) or not token:
     sys.exit("ERROR: invalid PROMPT_RETRO_REPO or missing retro token")
-payload = json.dumps({"title": "Prompt retro: sample", "body": "...", "labels": ["prompt-retro"]}).encode("utf-8")
+payload = json.dumps(
+    {"title": "Prompt retro: sample", "body": "...", "labels": ["prompt-retro"]}
+).encode("utf-8")
 req = urllib.request.Request(
     f"https://api.github.com/repos/{repo}/issues",
     data=payload,
@@ -356,8 +365,9 @@ req = urllib.request.Request(
         "X-GitHub-Api-Version": "2022-11-28",
     },
 )
+opener = urllib.request.build_opener(_NoRedirect())
 try:
-    with urllib.request.urlopen(req, timeout=15) as resp:
+    with opener.open(req, timeout=15) as resp:
         if resp.status != 201:
             sys.exit(f"ERROR: expected HTTP 201, got {resp.status}")
 except urllib.error.HTTPError as exc:
@@ -366,10 +376,29 @@ except urllib.error.HTTPError as exc:
 PY
 ```
 
-If using `curl` instead of Python `urllib`, pass headers and the `json.dumps` body over stdin with
-`--proto =https -H @- --data-binary @-` (plus `-sS -o /dev/null -w '%{http_code}'`, never `-v`, `set -x`, or an
-argv token). Both paths **require HTTP `201`** and **fail loudly on `401`/`403` or any non-`201` status without
-falling back to `gh`**.
+If using `curl` instead of Python `urllib`, never pass `-H @-` and `--data-binary @-` together (both read stdin, so
+the first consumes EOF and leaves the POST body empty). In Bash/Zsh, keep `$tok` off argv via builtin `printf`
+process substitution and pipe the `json.dumps` body on stdin (no `-L`, no `-v`, no `set -x`):
+
+```bash
+# Assumes PROMPT_RETRO_REPO is validated and tok is non-empty (trimmed).
+python3 -c '
+import json
+print(json.dumps({"title": "Prompt retro: sample", "body": "...", "labels": ["prompt-retro"]}))
+' | curl --proto =https -sS -o /dev/null -w '%{http_code}\n' -X POST \
+  -H @<(
+    printf 'Authorization: Bearer %s\n' "$tok"
+    printf 'Accept: application/vnd.github+json\n'
+    printf 'Content-Type: application/json\n'
+    printf 'X-GitHub-Api-Version: 2022-11-28\n'
+  ) \
+  --data-binary @- \
+  "https://api.github.com/repos/${PROMPT_RETRO_REPO}/issues"
+```
+
+For POSIX `sh` without `<(...)`, pass `-K -` with escaped `header` and `data-raw` lines, or write the JSON body to a
+`0600` temp file (`--data-binary @body.json`) and delete it immediately afterward. Both paths **require HTTP `201`**
+and **fail loudly on `401`/`403` or any non-`201` status without falling back to `gh`**.
 
 ---
 
