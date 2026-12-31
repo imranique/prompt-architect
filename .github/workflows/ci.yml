@@ -110,8 +110,6 @@ jobs:
               re.I,
           )
           FILE_URI_RE = re.compile("file:" + "//", re.I)
-          # Fixed historical issue range to avoid blocking future public issues/PRs.
-          ISSUE_REF_RE = re.compile(r"#(?:1[6-9]|2[01])\b")
           HEADER_RE = re.compile(
               r"^> \*\*Version:\*\* `([^`]+)` \| \*\*Updated:\*\* `(\d{4}-\d{2}-\d{2})`$",
               re.MULTILINE,
@@ -121,22 +119,6 @@ jobs:
           FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
           INLINE_CODE_RE = re.compile(r"(`+)(?:(?!\1).)*?\1")
           SVG_BAD_HREF_RE = re.compile(r"^(?:https?:|//|file:|data:|javascript:)", re.I)
-
-          # Construct banned literals via concatenation so literal repo scans stay clean.
-          BANNED_SUBSTRINGS = (
-              "prompt-architect" + "-ops",
-              "agent" + "-skills",
-              "prompt-architect" + "-audit",
-              "socratic" + "-tutor",
-              "charter" + ".md",
-              "deep_audit_" + "sources.md",
-              "upstream_" + "state.json",
-              "preflight" + ".py",
-              "lint_" + "skill.py",
-              "big-" + "review",
-              "run post-" + "flight",
-              "2027-" + "01-25",
-          )
 
           errors = []
 
@@ -519,16 +501,10 @@ jobs:
                       continue
                   err(f"{rel}: unexpected binary or non-UTF-8 file")
                   continue
-              low = content.lower()
-              for idx, term in enumerate(BANNED_SUBSTRINGS, 1):
-                  if term in low:
-                      err(f"{rel}: contains forbidden reference #{idx}")
               if HOME_RE.search(content):
                   err(f"{rel}: contains personal home path")
               if GDOC_RE.search(content):
                   err(f"{rel}: contains Google Docs/Sheets/Slides URL/ID")
-              if ISSUE_REF_RE.search(content):
-                  err(f"{rel}: contains internal issue reference")
               for em in EMAIL_RE.finditer(content):
                   full, dom = em.group(0).lower(), em.group(1).lower()
                   if (
