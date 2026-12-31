@@ -1,0 +1,29 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "prompt-architect",
+  "displayName": "Prompt Architect",
+  "version": "1.0.0",
+  "description": "Turns rough ideas into right-sized, repo-grounded, verifiable Antigravity execution prompts—without editing your code or guessing paths.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "/prompt-architect Help me plan a small bug fix in this repo and choose the right prompt strategy",
+    "/prompt-architect Draft a single-PR execution prompt grounded in this project's rules and CI checks",
+    "/prompt-architect Check for a newer version of prompt-architect and summarize what changed"
+  ],
+  "author": {
+    "name": "imranique",
+    "url": "https://github.com/imranique"
+  },
+  "homepage": "https://github.com/imranique/prompt-architect",
+  "repository": "https://github.com/imranique/prompt-architect",
+  "license": "MIT",
+  "keywords": [
+    "prompt-engineering",
+    "antigravity",
+    "ai-agents",
+    "planning",
+    "workflows",
+    "developer-tools",
+    "skills"
+  ]
+}

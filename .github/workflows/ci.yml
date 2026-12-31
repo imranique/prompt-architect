@@ -1,0 +1,569 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  static-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run actionlint
+        run: |
+          set -euo pipefail
+          dest="$RUNNER_TEMP/actionlint"
+          mkdir -p "$dest"
+          url="https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz"
+          curl -fsSL "$url" -o "$dest/actionlint.tar.gz"
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $dest/actionlint.tar.gz" \
+            | sha256sum -c -
+          tar -xzf "$dest/actionlint.tar.gz" -C "$dest" actionlint
+          "$dest/actionlint"
+      - name: Run gitleaks
+        run: |
+          set -euo pipefail
+          dest="$RUNNER_TEMP/gitleaks"
+          mkdir -p "$dest"
+          url="https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz"
+          curl -fsSL "$url" -o "$dest/gitleaks.tar.gz"
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $dest/gitleaks.tar.gz" \
+            | sha256sum -c -
+          tar -xzf "$dest/gitleaks.tar.gz" -C "$dest" gitleaks
+          "$dest/gitleaks" dir . --no-banner --redact
+      - name: Check Markdown links (offline)
+        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
+        with:
+          args: "--include-fragments --offline --hidden --exclude-path .agents/teamwork --no-progress './**/*.md'"
+          fail: true
+          failIfEmpty: true
+          jobSummary: false
+
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.10', '3.11', '3.12']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install PyYAML
+        run: 'python3 -m pip install --disable-pip-version-check --only-binary=:all: "PyYAML>=6.0.2,<7"'
+      - name: Validate plugin manifest, SKILL.md, SVG, hygiene, links, and privacy
+        run: |
+          python3 - <<'PY'
+          import datetime
+          import json
+          import math
+          import os
+          import re
+          import subprocess
+          import sys
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+          from urllib.parse import urlsplit
+          import yaml
+
+          ROOT = Path(".").resolve()
+          SCHEMA_URL = "https://antigravity.google/schemas/v1/plugin.json"
+          ALLOWED_PLUGIN_KEYS = {
+              "$schema", "name", "displayName", "display_name", "description", "version",
+              "disabled", "logo", "suggestedPrompts", "suggested_prompts", "skills", "author",
+              "homepage", "repository", "license", "keywords", "extensions",
+              "source", "sourcePath", "source_path",
+          }
+          DEPRECATED_PLUGIN_KEYS = {"source", "sourcePath", "source_path"}
+          ALLOWED_AAIF_KEYS = {"name", "description", "license", "compatibility", "metadata", "allowed-tools"}
+          BINARY_ASSET_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".ico"}
+          KEBAB_RE = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*\Z")
+          SEMVER_RE = re.compile(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?\Z")
+          LOGO_REL_RE = re.compile(
+              r"(?![A-Za-z][A-Za-z0-9+.-]*:)(?!\/)\S.*\.([Pp][Nn][Gg]|[Ss][Vv][Gg]|[Jj][Pp][Ee]?[Gg]|[Ww][Ee][Bb][Pp])\Z"
+          )
+          LOGO_URL_RE = re.compile(
+              r"https://([A-Za-z0-9-]+\.)*(google\.com|gstatic\.com|googleusercontent\.com)(:[0-9]+)?([/?#].*)?\Z"
+          )
+          HOME_RE = re.compile(
+              r"(?<![A-Za-z0-9_.-])(?:/Users/[A-Za-z0-9._-]+|/home/[A-Za-z0-9._-]+|[A-Za-z]:\\+Users\\+[A-Za-z0-9._-]+)",
+              re.I,
+          )
+          EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b")
+          GDOC_RE = re.compile(
+              r"/(?:document|spreadsheets|presentation)/(?:u/\d+/)?d/(?:e/)?[A-Za-z0-9_-]{20,}",
+              re.I,
+          )
+          FILE_URI_RE = re.compile("file:" + "//", re.I)
+          # Fixed historical issue range to avoid blocking future public issues/PRs.
+          ISSUE_REF_RE = re.compile(r"#(?:1[6-9]|2[01])\b")
+          HEADER_RE = re.compile(
+              r"^> \*\*Version:\*\* `([^`]+)` \| \*\*Updated:\*\* `(\d{4}-\d{2}-\d{2})`$",
+              re.MULTILINE,
+          )
+          MD_LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)\s]+)(?:\s+[^)]*)?\)")
+          HTML_REF_RE = re.compile(r"""(?:src|href)=["']([^"']+)["']""", re.I)
+          FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+          INLINE_CODE_RE = re.compile(r"(`+)(?:(?!\1).)*?\1")
+          SVG_BAD_HREF_RE = re.compile(r"^(?:https?:|//|file:|data:|javascript:)", re.I)
+
+          # Construct banned literals via concatenation so literal repo scans stay clean.
+          BANNED_SUBSTRINGS = (
+              "prompt-architect" + "-ops",
+              "agent" + "-skills",
+              "prompt-architect" + "-audit",
+              "socratic" + "-tutor",
+              "charter" + ".md",
+              "deep_audit_" + "sources.md",
+              "upstream_" + "state.json",
+              "preflight" + ".py",
+              "lint_" + "skill.py",
+              "big-" + "review",
+              "run post-" + "flight",
+              "2027-" + "01-25",
+          )
+
+          errors = []
+
+          def err(msg):
+              errors.append(msg)
+
+          def strip_code(text, strip_inline=True):
+              out, fence = [], None
+              for line in text.splitlines():
+                  m = FENCE_RE.match(line)
+                  if fence is None:
+                      if m and not (m.group(1)[0] == "`" and "`" in line[m.end():]):
+                          fence = m.group(1)
+                          continue
+                      out.append(INLINE_CODE_RE.sub("", line) if strip_inline else line)
+                  elif re.fullmatch(
+                      rf" {{0,3}}{re.escape(fence[0])}{{{len(fence)},}}[ \t]*",
+                      line,
+                  ):
+                      fence = None
+              return "\n".join(out)
+
+          def _valid_https_url(val):
+              if not isinstance(val, str) or not val or any(ch.isspace() for ch in val):
+                  return False
+              try:
+                  parts = urlsplit(val)
+                  _ = parts.port
+              except ValueError:
+                  return False
+              return (
+                  parts.scheme == "https"
+                  and bool(parts.hostname)
+                  and parts.username is None
+                  and parts.password is None
+              )
+
+          def _parse_svg_dim(val):
+              if val is None:
+                  return None
+              s = val.strip()
+              if s.lower().endswith("px"):
+                  s = s[:-2].strip()
+              try:
+                  num = float(s)
+              except ValueError:
+                  return None
+              return num if math.isfinite(num) and num > 0 else None
+
+          def _parse_svg_rect_dim(val, vb_span):
+              if val is None:
+                  return 0.0
+              s = val.strip()
+              if s.endswith("%"):
+                  pct = float(s[:-1].strip())
+                  if not math.isfinite(pct) or pct < 0:
+                      raise ValueError(f"invalid percentage {val!r}")
+                  return (pct / 100.0) * vb_span
+              num = _parse_svg_dim(s)
+              if num is not None:
+                  return num
+              raw_num = s[:-2].strip() if s.lower().endswith("px") else s
+              if float(raw_num) == 0.0:
+                  return 0.0
+              raise ValueError(f"invalid rect dimension {val!r}")
+
+          def _no_dup_pairs(pairs):
+              obj = {}
+              for k, v in pairs:
+                  if k in obj:
+                      raise json.JSONDecodeError(f"duplicate key {k!r}", "", 0)
+                  obj[k] = v
+              return obj
+
+          class _UniqueKeyLoader(yaml.SafeLoader):
+              pass
+
+          def _construct_mapping(loader, node, deep=False):
+              mapping = {}
+              for key_node, val_node in node.value:
+                  key = loader.construct_object(key_node, deep=deep)
+                  if not isinstance(key, str):
+                      raise yaml.constructor.ConstructorError(
+                          "while constructing a mapping", node.start_mark,
+                          f"expected string key, got {type(key).__name__}", key_node.start_mark,
+                      )
+                  if key in mapping:
+                      raise yaml.constructor.ConstructorError(
+                          "while constructing a mapping", node.start_mark,
+                          f"found duplicate key {key!r}", key_node.start_mark,
+                      )
+                  mapping[key] = loader.construct_object(val_node, deep=deep)
+              return mapping
+
+          _UniqueKeyLoader.add_constructor(
+              yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_mapping
+          )
+
+          # 1. Validate plugin.json
+          manifest_path = ROOT / "plugin.json"
+          manifest = {}
+          if not manifest_path.is_file() or manifest_path.is_symlink():
+              err("plugin.json missing or is a symlink")
+          else:
+              try:
+                  manifest = json.loads(
+                      manifest_path.read_text(encoding="utf-8"),
+                      object_pairs_hook=_no_dup_pairs,
+                  )
+              except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                  err(f"plugin.json invalid JSON: {exc}")
+              if not isinstance(manifest, dict):
+                  err("plugin.json root must be an object")
+                  manifest = {}
+              else:
+                  unknown = sorted(set(manifest) - ALLOWED_PLUGIN_KEYS)
+                  if unknown:
+                      err(f"plugin.json unexpected keys: {unknown}")
+                  deprecated = sorted(set(manifest) & DEPRECATED_PLUGIN_KEYS)
+                  if deprecated:
+                      err(f"plugin.json contains deprecated keys: {deprecated}")
+                  if manifest.get("$schema") != SCHEMA_URL:
+                      err(f"plugin.json $schema must equal {SCHEMA_URL}")
+                  name = manifest.get("name")
+                  if not isinstance(name, str) or not KEBAB_RE.fullmatch(name) or name != "prompt-architect":
+                      err(f"plugin.json invalid name: {name!r}")
+                  for req_str in ("displayName", "description", "version", "homepage", "repository", "license"):
+                      val = manifest.get(req_str)
+                      if not isinstance(val, str) or not val.strip():
+                          err(f"plugin.json {req_str} must be a non-empty string")
+                  if isinstance(manifest.get("description"), str) and len(manifest["description"]) > 200:
+                      err("plugin.json description exceeds 200 chars")
+                  if isinstance(manifest.get("version"), str) and not SEMVER_RE.fullmatch(manifest["version"]):
+                      err(f"plugin.json version is not SemVer: {manifest['version']!r}")
+                  if "disabled" in manifest and not isinstance(manifest["disabled"], bool):
+                      err("plugin.json disabled must be a boolean")
+                  if "suggested_prompts" in manifest and "suggestedPrompts" in manifest:
+                      err("plugin.json should not set both suggestedPrompts and suggested_prompts")
+                  sp = manifest.get("suggestedPrompts")
+                  if (
+                      not isinstance(sp, list)
+                      or len(sp) != 3
+                      or any(not isinstance(x, str) or not re.search(r"\S", x) for x in sp)
+                  ):
+                      err("plugin.json suggestedPrompts must contain exactly 3 non-whitespace strings")
+                  logo = manifest.get("logo")
+                  if not isinstance(logo, str) or not (LOGO_REL_RE.fullmatch(logo) or LOGO_URL_RE.fullmatch(logo)):
+                      err(f"plugin.json invalid logo: {logo!r}")
+                  elif LOGO_REL_RE.fullmatch(logo):
+                      lp = (ROOT / logo).resolve()
+                      if not lp.is_relative_to(ROOT) or not lp.is_file() or (ROOT / logo).is_symlink():
+                          err(f"plugin.json logo path missing or unsafe: {logo!r}")
+                  author = manifest.get("author")
+                  if not isinstance(author, dict):
+                      err("plugin.json author must be an object")
+                  else:
+                      extra_a = sorted(set(author) - {"name", "url"})
+                      if "email" in author:
+                          err("plugin.json author must not include email")
+                      if extra_a:
+                          err(f"plugin.json author has unexpected keys: {extra_a}")
+                      if not isinstance(author.get("name"), str) or not author["name"].strip():
+                          err("plugin.json author.name must be a non-empty string")
+                      if not _valid_https_url(author.get("url")):
+                          err("plugin.json author.url must be a valid https:// URL without userinfo")
+                  for ukey in ("homepage", "repository"):
+                      uval = manifest.get(ukey)
+                      if isinstance(uval, str) and not _valid_https_url(uval):
+                          err(f"plugin.json {ukey} must be a valid https:// URL without userinfo")
+                  kws = manifest.get("keywords")
+                  if (
+                      not isinstance(kws, list)
+                      or not kws
+                      or any(not isinstance(k, str) or not KEBAB_RE.fullmatch(k) for k in kws)
+                  ):
+                      err("plugin.json keywords must be a non-empty list of lowercase kebab-case strings")
+                  if "skills" in manifest:
+                      sk = manifest["skills"]
+                      ok = (isinstance(sk, str) and bool(re.search(r"\S", sk))) or (
+                          isinstance(sk, list) and all(isinstance(x, str) and bool(re.search(r"\S", x)) for x in sk)
+                      )
+                      if not ok:
+                          err("plugin.json skills must be a non-whitespace string or list thereof")
+                  if "extensions" in manifest:
+                      ex = manifest["extensions"]
+                      if not isinstance(ex, dict) or not all(isinstance(v, dict) for v in ex.values()):
+                          err("plugin.json extensions must be an object mapping strings to objects")
+
+          # 2. Verify skills/ contains ONLY skills/prompt-architect/SKILL.md (no extra files, symlinks, or subdirs)
+          skills_root = ROOT / "skills"
+          if not skills_root.is_dir():
+              err("skills/ directory missing")
+          else:
+              found_entries = sorted(p.relative_to(ROOT).as_posix() for p in skills_root.rglob("*"))
+              if found_entries != ["skills/prompt-architect", "skills/prompt-architect/SKILL.md"]:
+                  err(f"skills/ must contain only skills/prompt-architect/SKILL.md, found: {found_entries}")
+
+          # 3. Validate skills/prompt-architect/SKILL.md
+          skill_path = ROOT / "skills/prompt-architect/SKILL.md"
+          if skill_path.is_file() and not skill_path.is_symlink():
+              raw = skill_path.read_bytes()
+              if len(raw) > 10_000:
+                  err(f"SKILL.md size {len(raw)} B exceeds 10,000 B")
+              try:
+                  text = raw.decode("utf-8")
+              except UnicodeDecodeError as exc:
+                  err(f"SKILL.md invalid UTF-8: {exc}")
+                  text = None
+              if text is not None:
+                  lines = text.splitlines()
+                  if len(lines) > 160:
+                      err(f"SKILL.md lines {len(lines)} exceeds 160")
+                  for idx, line in enumerate(lines, 1):
+                      if len(line) > 120:
+                          err(f"SKILL.md:{idx} length {len(line)} exceeds 120 chars")
+                  if not lines or lines[0] != "---":
+                      err("SKILL.md missing opening YAML frontmatter delimiter")
+                  else:
+                      try:
+                          end_idx = lines.index("---", 1)
+                      except ValueError:
+                          err("SKILL.md missing closing YAML frontmatter delimiter")
+                      else:
+                          fm_raw = "\n".join(lines[1:end_idx])
+                          try:
+                              fm = yaml.load(fm_raw, Loader=_UniqueKeyLoader)
+                          except yaml.YAMLError as exc:
+                              err(f"SKILL.md invalid YAML frontmatter: {exc}")
+                              fm = None
+                          if not isinstance(fm, dict):
+                              err("SKILL.md frontmatter must be a mapping")
+                          else:
+                              extra_fm = sorted(set(fm) - ALLOWED_AAIF_KEYS)
+                              if extra_fm:
+                                  err(f"SKILL.md non-AAIF frontmatter keys: {extra_fm}")
+                              if fm.get("name") != "prompt-architect":
+                                  err(f"SKILL.md frontmatter name must be 'prompt-architect', got {fm.get('name')!r}")
+                              desc = fm.get("description")
+                              if not isinstance(desc, str) or not (1 <= len(desc.strip()) <= 1024):
+                                  err("SKILL.md description must be 1..1024 chars")
+                              else:
+                                  for req in (
+                                      "/prompt-architect",
+                                      "'prompt-architect'",
+                                      "Never auto-trigger on other tasks.",
+                                  ):
+                                      if req not in desc:
+                                          err(f"SKILL.md description missing {req!r}")
+                              if "compatibility" in fm and (
+                                  not isinstance(fm["compatibility"], str) or len(fm["compatibility"]) > 500
+                              ):
+                                  err("SKILL.md compatibility must be <= 500 chars")
+                              if "license" in fm and not isinstance(fm["license"], str):
+                                  err("SKILL.md license must be a string")
+                              if "allowed-tools" in fm and not isinstance(fm["allowed-tools"], str):
+                                  err("SKILL.md allowed-tools must be a string")
+                              if "metadata" in fm:
+                                  md = fm["metadata"]
+                                  if not isinstance(md, dict) or not all(
+                                      isinstance(k, str) and isinstance(v, str) for k, v in md.items()
+                                  ):
+                                      err("SKILL.md metadata must map strings to strings")
+                  headers = HEADER_RE.findall(strip_code(text, strip_inline=False))
+                  if len(headers) != 1:
+                      err(f"SKILL.md must contain exactly 1 Version/Updated header, found {len(headers)}")
+                  else:
+                      hdr_ver, hdr_date = headers[0]
+                      if not SEMVER_RE.fullmatch(hdr_ver):
+                          err(f"SKILL.md invalid Version header: {hdr_ver!r}")
+                      if isinstance(manifest.get("version"), str) and hdr_ver != manifest["version"]:
+                          err(f"SKILL.md Version {hdr_ver!r} != plugin.json version {manifest['version']!r}")
+                      try:
+                          datetime.date.fromisoformat(hdr_date)
+                      except ValueError:
+                          err(f"SKILL.md invalid Updated date: {hdr_date!r}")
+          else:
+              err("skills/prompt-architect/SKILL.md missing or is a symlink")
+
+          # 4. Validate assets/logo.svg
+          svg_path = ROOT / "assets/logo.svg"
+          if not svg_path.is_file() or svg_path.is_symlink():
+              err("assets/logo.svg missing or is a symlink")
+          else:
+              try:
+                  svg_root = ET.fromstring(svg_path.read_text(encoding="utf-8"))
+              except (UnicodeDecodeError, ET.ParseError) as exc:
+                  err(f"assets/logo.svg invalid XML: {exc}")
+              else:
+                  local = svg_root.tag.split("}", 1)[-1]
+                  if local != "svg":
+                      err(f"assets/logo.svg root tag must be svg, got {local!r}")
+                  vb = (svg_root.attrib.get("viewBox") or "").split()
+                  vb_vals = None
+                  if len(vb) != 4:
+                      err("assets/logo.svg missing 4-part viewBox")
+                  else:
+                      try:
+                          vb_vals = [float(x) for x in vb]
+                      except ValueError:
+                          err(f"assets/logo.svg viewBox must be numeric, got {vb}")
+                      else:
+                          if (
+                              any(not math.isfinite(v) for v in vb_vals)
+                              or vb_vals[2] <= 0
+                              or vb_vals[3] <= 0
+                              or vb_vals[2] != vb_vals[3]
+                          ):
+                              err(f"assets/logo.svg viewBox must be positive finite square, got {vb}")
+                  w_dim = _parse_svg_dim(svg_root.attrib.get("width"))
+                  h_dim = _parse_svg_dim(svg_root.attrib.get("height"))
+                  if w_dim is None or h_dim is None or w_dim != h_dim or w_dim < 128:
+                      err("assets/logo.svg width/height must be numeric, equal, and >= 128")
+                  for elem in svg_root.iter():
+                      tag = elem.tag.split("}", 1)[-1].lower()
+                      if tag in ("script", "image", "foreignobject"):
+                          err(f"assets/logo.svg must not contain <{tag}>")
+                      if tag == "style":
+                          style_text = re.sub(r"/\*.*?\*/", "", "".join(elem.itertext()), flags=re.S)
+                          if re.search(r"@import\b|url\s*\(", style_text, re.I):
+                              err("assets/logo.svg <style> must not contain @import or url()")
+                      for ak, av in elem.attrib.items():
+                          an = ak.split("}", 1)[-1].lower()
+                          if an.startswith("on"):
+                              err(f"assets/logo.svg must not contain event handler {an!r}")
+                          if an == "href" and SVG_BAD_HREF_RE.match(re.sub(r"\s+", "", av)):
+                              err(f"assets/logo.svg must not contain disallowed href {av!r}")
+                      if tag == "rect" and vb_vals is not None:
+                          try:
+                              rw = _parse_svg_rect_dim(elem.attrib.get("width"), vb_vals[2])
+                              rh = _parse_svg_rect_dim(elem.attrib.get("height"), vb_vals[3])
+                              fill = elem.attrib.get("fill", "").strip().lower()
+                              if rw >= vb_vals[2] and rh >= vb_vals[3] and fill not in ("none", "transparent", ""):
+                                  err("assets/logo.svg must not use a full-bleed opaque background rect")
+                          except ValueError as exc:
+                              err(f"assets/logo.svg invalid rect dimension: {exc}")
+
+          # 5. Repo-wide hygiene, privacy guard, YAML sanity & relative links
+          tracked_paths = set()
+          if (ROOT / ".git").exists():
+              try:
+                  raw_tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT)
+                  tracked_paths = {p.decode("utf-8") for p in raw_tracked.split(b"\0") if p}
+              except (OSError, subprocess.CalledProcessError, UnicodeDecodeError) as exc:
+                  err(f"git ls-files failed: {exc}")
+
+          scan_paths = set(tracked_paths)
+          for dirpath, dirnames, filenames in os.walk(ROOT, followlinks=False):
+              rel_dir = Path(dirpath).relative_to(ROOT)
+              kept = []
+              for d in dirnames:
+                  dp = Path(dirpath) / d
+                  if d == ".git":
+                      continue
+                  if dp.is_symlink():
+                      err(f"symlink not allowed: {dp.relative_to(ROOT).as_posix()}")
+                      continue
+                  if rel_dir == Path(".agents") and d == "teamwork":
+                      # Tracked files under .agents/teamwork/ are still scanned via git ls-files -z above.
+                      continue
+                  kept.append(d)
+              dirnames[:] = kept
+              for fn in filenames:
+                  fp = Path(dirpath) / fn
+                  scan_paths.add(fp.relative_to(ROOT).as_posix())
+
+          for rel in sorted(scan_paths):
+              if rel.startswith(".agents/teamwork/") and rel in tracked_paths:
+                  err(f"{rel}: tracked teamwork metadata is forbidden")
+                  continue
+              fp = ROOT / rel
+              if fp.is_symlink():
+                  err(f"symlink not allowed: {rel}")
+                  continue
+              if not fp.is_file():
+                  continue
+              try:
+                  content = fp.read_text(encoding="utf-8")
+              except UnicodeDecodeError:
+                  if fp.suffix.lower() in BINARY_ASSET_EXTS and not rel.startswith("skills/"):
+                      continue
+                  err(f"{rel}: unexpected binary or non-UTF-8 file")
+                  continue
+              low = content.lower()
+              for idx, term in enumerate(BANNED_SUBSTRINGS, 1):
+                  if term in low:
+                      err(f"{rel}: contains forbidden reference #{idx}")
+              if HOME_RE.search(content):
+                  err(f"{rel}: contains personal home path")
+              if GDOC_RE.search(content):
+                  err(f"{rel}: contains Google Docs/Sheets/Slides URL/ID")
+              if ISSUE_REF_RE.search(content):
+                  err(f"{rel}: contains internal issue reference")
+              for em in EMAIL_RE.finditer(content):
+                  full, dom = em.group(0).lower(), em.group(1).lower()
+                  if (
+                      dom.endswith(".invalid")
+                      or full == "noreply@github.com"
+                      or dom == "users.noreply.github.com"
+                      or dom.endswith(".users.noreply.github.com")
+                  ):
+                      continue
+                  err(f"{rel}: contains raw email address")
+              unquoted = strip_code(content) if fp.suffix.lower() == ".md" else content
+              if FILE_URI_RE.search(unquoted):
+                  err(f"{rel}: contains file URI link")
+              if fp.suffix.lower() in (".yml", ".yaml"):
+                  try:
+                      if rel.startswith(".github/ISSUE_TEMPLATE/"):
+                          yaml.load(content, Loader=_UniqueKeyLoader)
+                      else:
+                          yaml.safe_load(content)
+                  except yaml.YAMLError as exc:
+                      err(f"{rel}: invalid YAML: {exc}")
+              if fp.suffix.lower() == ".md":
+                  for target in MD_LINK_RE.findall(unquoted) + HTML_REF_RE.findall(unquoted):
+                      if target.startswith(("http://", "https://", "mailto:", "#")):
+                          continue
+                      path_part = target.split("#", 1)[0]
+                      if not path_part:
+                          continue
+                      resolved = (fp.parent / path_part).resolve()
+                      if not resolved.is_relative_to(ROOT) or not resolved.exists():
+                          err(f"{rel}: broken relative link {target!r}")
+
+          if errors:
+              for e in errors:
+                  print(f"ERROR: {e}", file=sys.stderr)
+              sys.exit(1)
+          print("Validation passed (0 errors).")
+          PY

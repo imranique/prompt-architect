@@ -1,0 +1,43 @@
+name: Bug report
+description: Report broken behavior in the plugin manifest, SKILL.md instructions, or docs.
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please do **not** include secrets, tokens, raw email addresses, or personal home paths.
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Antigravity surface
+      options:
+        - App / Desktop Hub
+        - Mac
+        - CLI (`agy`)
+        - Remote Agents / Cloud (Web / Mobile)
+        - "`/automation`"
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Plugin or SKILL.md version
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Share the prompt or install method (redacted of any private info).
+    validations:
+      required: false
