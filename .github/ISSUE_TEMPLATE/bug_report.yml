@@ -13,9 +13,10 @@ body:
       label: Antigravity surface
       options:
         - App / Desktop Hub
+        - Mac
         - CLI (`agy`)
-        - Remote Agents / Cloud
-        - Web / Mobile
+        - Remote Agents / Cloud (Web / Mobile)
+        - "`/automation`"
         - Other
     validations:
       required: true

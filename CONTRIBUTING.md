@@ -17,7 +17,7 @@ Contributions are welcome. Keep changes small, clear, and faithful to the zero-s
    - `<= 10,000` bytes
    - `<= 160` lines
    - `<= 120` characters per line
-   - Pure AAIF frontmatter only (`name`, `description`, `license`, `compatibility`, `metadata`, `allowed-tools`)
+   - Pure [Agent Skills (AAIF)](https://agentskills.io/specification.md) frontmatter only (`name`, `description`, `license`, `compatibility`, `metadata`, `allowed-tools`)
    - No scripts or helper files anywhere under `skills/`
 3. Update `plugin.json` (`version`), `skills/prompt-architect/SKILL.md` (`Version:` / `Updated:`), and `CHANGELOG.md` together when cutting a release.
 4. Explain *why* a rule or example changed in your PR description, and keep docs direct and jargon-free.
@@ -35,12 +35,23 @@ Never commit:
 
 ## Local Verification
 
-Before opening a PR, run:
+Before opening a PR, run the Python validator from [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (requires `PyYAML>=6.0.2,<7`):
 
-- Validate `plugin.json`, `SKILL.md`, `assets/logo.svg`, hygiene, and relative links using the Python script in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (requires `PyYAML>=6.0.2,<7`).
-- Run `actionlint` on `.github/workflows/ci.yml` if installed.
-- Run `gitleaks dir . --no-banner --redact` if installed.
-- Run `lychee --offline --hidden --exclude-path .agents/teamwork --no-progress './**/*.md'` if installed.
+```bash
+python3 -c '
+import pathlib, yaml
+wf = yaml.safe_load(pathlib.Path(".github/workflows/ci.yml").read_text(encoding="utf-8"))
+run = wf["jobs"]["validate"]["steps"][-1]["run"]
+code = run.split("\n", 1)[1].rsplit("\nPY", 1)[0]
+exec(compile(code, "ci_validate.py", "exec"), {})
+'
+```
+
+If installed, also run:
+
+- `actionlint` on `.github/workflows/ci.yml`
+- `gitleaks dir . --no-banner --redact`
+- `lychee --offline --hidden --exclude-path .agents/teamwork --no-progress './**/*.md'`
 
 If you have the Antigravity CLI installed, also run:
 
