@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-labelledby="pa-title pa-desc">
+  <title id="pa-title">Prompt Architect</title>
+  <desc id="pa-desc">A geometric drafting frame enclosing a prompt chevron, cursor bar, and architectural right-angle corner.</desc>
+  <defs>
+    <linearGradient id="pa-frame" x1="16" y1="16" x2="112" y2="112" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4F46E5" />
+      <stop offset="100%" stop-color="#0891B2" />
+    </linearGradient>
+    <linearGradient id="pa-mark" x1="36" y1="38" x2="92" y2="90" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6366F1" />
+      <stop offset="100%" stop-color="#14B8A6" />
+    </linearGradient>
+    <linearGradient id="pa-glow" x1="16" y1="16" x2="112" y2="112" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4F46E5" stop-opacity="0.12" />
+      <stop offset="100%" stop-color="#06B6D4" stop-opacity="0.08" />
+    </linearGradient>
+  </defs>
+  <rect x="16" y="16" width="96" height="96" rx="22" fill="url(#pa-glow)" stroke="url(#pa-frame)" stroke-width="6" />
+  <path d="M 38 44 L 60 64 L 38 84" fill="none" stroke="url(#pa-mark)" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" />
+  <line x1="68" y1="84" x2="90" y2="84" stroke="#06B6D4" stroke-width="8" stroke-linecap="round" />
+  <path d="M 69 44 H 88 V 63" fill="none" stroke="#6366F1" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" />
+  <circle cx="88" cy="44" r="5" fill="#14B8A6" />
+  <circle cx="38" cy="44" r="3" fill="#4F46E5" />
+  <circle cx="38" cy="84" r="3" fill="#0891B2" />
+</svg>
